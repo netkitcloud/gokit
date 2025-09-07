@@ -9,123 +9,133 @@ import (
 	"go.uber.org/zap/zapcore"
 )
 
-var sugaredlogger *zap.SugaredLogger
+// Config 日志配置
+type Config struct {
+	Level      string // 日志级别: debug, info, warn, error, dpanic, panic, fatal
+	Format     string // 输出格式: json, console
+	FileName   string // 日志文件路径，为空则输出到控制台
+	Skip       int    // 跳过的调用栈层数
+	MaxSize    int    // 每个日志文件最大尺寸(MB)
+	MaxAge     int    // 日志文件最大保存天数
+	MaxBackups int    // 最大备份数量
+	Compress   bool   // 是否压缩备份文件
+}
 
-// 设置日志级别、输出格式和日志文件的路径
-func SetLogs(logLevel string, logFormat, fileName string, skip int) {
+// Logger 日志结构体，嵌入zap.SugaredLogger
+type Logger struct {
+	*zap.SugaredLogger
+}
+
+// New 创建新的logger实例
+func New(config Config) (*Logger, error) {
+	sugaredLogger, err := createLogger(config)
+	if err != nil {
+		return nil, err
+	}
+	return &Logger{sugaredLogger}, nil
+}
+
+// createLogger 创建logger实例
+func createLogger(config Config) (*zap.SugaredLogger, error) {
 	var core zapcore.Core
 
 	encoderConfig := zapcore.EncoderConfig{
 		TimeKey:        TIME_KEY,
-		LevelKey:       LEVLE_KEY,
+		LevelKey:       LEVEL_KEY,
 		NameKey:        NAME_KEY,
 		CallerKey:      CALLER_KEY,
 		MessageKey:     MESSAGE_KEY,
 		StacktraceKey:  STACKTRACE_KEY,
 		LineEnding:     zapcore.DefaultLineEnding,
-		EncodeLevel:    zapcore.CapitalLevelEncoder,    // 大写编码器
-		EncodeTime:     zapcore.ISO8601TimeEncoder,     // ISO8601 UTC 时间格式
-		EncodeDuration: zapcore.SecondsDurationEncoder, //
-		EncodeCaller:   zapcore.ShortCallerEncoder,     // 短路径编码器(相对路径+行号)
+		EncodeLevel:    zapcore.CapitalLevelEncoder,
+		EncodeTime:     zapcore.ISO8601TimeEncoder,
+		EncodeDuration: zapcore.SecondsDurationEncoder,
+		EncodeCaller:   zapcore.ShortCallerEncoder,
 		EncodeName:     zapcore.FullNameEncoder,
 	}
 
-	// 设置日志输出格式
 	var encoder zapcore.Encoder
-	switch logFormat {
+	switch config.Format {
 	case LOGFORMAT_JSON:
 		encoder = zapcore.NewJSONEncoder(encoderConfig)
 	default:
 		encoder = zapcore.NewConsoleEncoder(encoderConfig)
 	}
 
-	if len(fileName) > 0 {
-		fmt.Println("init logger to file")
-		// 添加日志切割归档功能
+	level, ok := levelMap[config.Level]
+	if !ok {
+		return nil, fmt.Errorf("invalid log level: %s", config.Level)
+	}
+
+	if len(config.FileName) > 0 {
+		// fmt.Println("init logger to file")
 		hook := lumberjack.Logger{
-			Filename:   fileName,    // 日志文件路径
-			MaxSize:    MAX_SIZE,    // 每个日志文件保存的最大尺寸 单位：M
-			MaxBackups: MAX_BACKUPS, // 日志文件最多保存多少个备份
-			MaxAge:     MAX_AGE,     // 文件最多保存多少天
-			Compress:   true,        // 是否压缩
+			Filename:   config.FileName,
+			MaxSize:    config.MaxSize,
+			MaxBackups: config.MaxBackups,
+			MaxAge:     config.MaxAge,
+			Compress:   config.Compress,
 		}
 
 		core = zapcore.NewCore(
-			encoder, // 编码器配置
-			zapcore.NewMultiWriteSyncer(zapcore.AddSync(os.Stderr), zapcore.AddSync(&hook)), // 打印到控制台和文件
-			zap.NewAtomicLevelAt(levelMap[logLevel]),                                        // 日志级别
+			encoder,
+			zapcore.NewMultiWriteSyncer(zapcore.AddSync(os.Stdout), zapcore.AddSync(&hook)),
+			zap.NewAtomicLevelAt(level),
 		)
 	} else {
-		fmt.Println("init logger to stdout")
+		// fmt.Println("init logger to stdout")
 		syncWriter := zapcore.AddSync(os.Stdout)
-		core = zapcore.NewCore(encoder, syncWriter, zap.NewAtomicLevelAt(levelMap[logLevel]))
+		core = zapcore.NewCore(encoder, syncWriter, zap.NewAtomicLevelAt(level))
 	}
 
-	// 开启文件及行号
 	caller := zap.AddCaller()
-	// 开启开发模式，堆栈跟踪
-	// development := zap.Development()
-	// 构造日志
-	logger := zap.New(core, caller, zap.AddCallerSkip(skip))
-
-	sugaredlogger = logger.Sugar()
-
-	// 将自定义的logger替换为全局的logger
+	logger := zap.New(core, caller, zap.AddCallerSkip(config.Skip))
+	sugaredLogger := logger.Sugar()
 	zap.ReplaceGlobals(logger)
+
+	return sugaredLogger, nil
 }
 
-func Debug(args ...interface{}) {
-	sugaredlogger.Debug(args...)
+// MustNew 创建新的logger实例，如果失败则panic
+func MustNew(config Config) *Logger {
+	logger, err := New(config)
+	if err != nil {
+		panic(err)
+	}
+	return logger
 }
 
-func Debugf(template string, args ...interface{}) {
-	sugaredlogger.Debugf(template, args...)
+// WithError 添加错误字段
+func (l *Logger) WithError(err error) *Logger {
+	return &Logger{l.SugaredLogger.With("error", err)}
 }
 
-func Info(args ...interface{}) {
-	sugaredlogger.Info(args...)
+// WithContext 添加上下文字段
+func (l *Logger) WithContext(ctx interface{}) *Logger {
+	return &Logger{l.SugaredLogger.With("context", ctx)}
 }
 
-func Infof(template string, args ...interface{}) {
-	sugaredlogger.Infof(template, args...)
+// WithStr 添加字符串字段
+func (l *Logger) WithStr(key string, value string) *Logger {
+	return &Logger{l.SugaredLogger.With(key, value)}
 }
 
-func Warn(args ...interface{}) {
-	sugaredlogger.Warn(args...)
+// WithInt 添加整数字段
+func (l *Logger) WithInt(key string, value int) *Logger {
+	return &Logger{l.SugaredLogger.With(key, value)}
 }
 
-func Warnf(template string, args ...interface{}) {
-	sugaredlogger.Warnf(template, args...)
+// WithBool 添加布尔字段
+func (l *Logger) WithBool(key string, value bool) *Logger {
+	return &Logger{l.SugaredLogger.With(key, value)}
 }
 
-func Error(args ...interface{}) {
-	sugaredlogger.Error(args...)
+// WithAny 添加任意类型字段
+func (l *Logger) WithAny(key string, value interface{}) *Logger {
+	return &Logger{l.SugaredLogger.With(key, value)}
 }
 
-func Errorf(template string, args ...interface{}) {
-	sugaredlogger.Errorf(template, args...)
-}
-
-func DPanic(args ...interface{}) {
-	sugaredlogger.DPanic(args...)
-}
-
-func DPanicf(template string, args ...interface{}) {
-	sugaredlogger.DPanicf(template, args...)
-}
-
-func Panic(args ...interface{}) {
-	sugaredlogger.Panic(args...)
-}
-
-func Panicf(template string, args ...interface{}) {
-	sugaredlogger.Panicf(template, args...)
-}
-
-func Fatal(args ...interface{}) {
-	sugaredlogger.Fatal(args...)
-}
-
-func Fatalf(template string, args ...interface{}) {
-	sugaredlogger.Fatalf(template, args...)
+// With 添加多个字段
+func (l *Logger) With(fields ...interface{}) *Logger {
+	return &Logger{l.SugaredLogger.With(fields...)}
 }

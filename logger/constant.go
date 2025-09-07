@@ -9,7 +9,7 @@ const (
 
 	// EncoderConfig
 	TIME_KEY       = "time"
-	LEVLE_KEY      = "level"
+	LEVEL_KEY      = "level"
 	NAME_KEY       = "logger"
 	CALLER_KEY     = "caller"
 	MESSAGE_KEY    = "msg"
